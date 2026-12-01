@@ -2,6 +2,28 @@
 
 All notable changes to `urlps` are documented here.
 
+## Unreleased
+
+### Added
+
+* **security:** add `check_subdomain_takeover` opt-in to `SecurityPolicy` (default off). When enabled, the host's CNAME chain is resolved and matched against known cloud-provider takeover patterns; a match emits a warning-severity `subdomain_takeover` finding. Requires the new `urlps[dns]` extra (dnspython); without it the check is a no-op and emits a one-time `RuntimeWarning`. The walk is bounded by the policy's `dns_deadline_seconds` and IP-literal hosts are never queried.
+
+### Fixed
+
+* **security:** block the entire AWS IPv6 metadata block `fd00:ec2::/32` (previously only the `::254` and `::23` endpoints) under SSRF enforcement, in every preset including `local`.
+* **security:** make the CI `pip-audit` gate blocking (was advisory-only) and bump the pinned release dependencies `certifi` (>= 2026.10.19, GHSA-6q48-6c7w-9gw2) and `setuptools` (>= 84.1.0, GHSA-xmj3-9gf7-h52w) (#87).
+
+## [2.1.0](https://github.com/i3iorn/urlps/compare/v2.0.0...v2.1.0) (2026-11-03)
+
+
+### Fixed
+
+* **security:** add `flag_injection_payloads` opt-in to `SecurityPolicy` (default off) to detect script tags and inline event handlers in decoded path/query components (#78)
+* **docs:** document default schemes and HTTP-only override pattern in README (#77)
+* **docs:** add "Deriving a modified policy" section with DNS fail-open recipe; improve `resolve_security_policy` error message for dict inputs (#76)
+* **docs:** add "Validating URLs before template expansion" section with stand-in substitution pattern and `redact_url_for_logs` example (#75)
+* **api:** export `redact_url_for_logs` from public API and add redaction test (#74)
+* **docs:** add comment noting mask-token inconsistency (#73)
 ## [2.1.1](https://github.com/i3iorn/urlps/compare/v2.1.0...v2.1.1) (2026-11-04)
 
 

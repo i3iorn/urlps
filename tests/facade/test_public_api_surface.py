@@ -98,6 +98,8 @@ EXPECTED_ERROR_CODES = {
     # Injection payload detection (opt-in, warning severity)
     "script_payload_in_path",
     "inline_event_handler",
+    # Subdomain takeover detection (opt-in, warning severity)
+    "subdomain_takeover",
     # Deprecated, retained so downstream `except ... e.code is X` keeps
     # importing. Never emitted; removed in 2.0.
     "query_injection",

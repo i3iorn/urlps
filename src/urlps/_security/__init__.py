@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import NamedTuple
 from urllib.parse import SplitResult, unquote, urlsplit
@@ -9,6 +10,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 from .._cache_config import cache_info
 from .._cache_config import clear_caches as clear_registered_caches
 from .._components import SecurityFinding
+from .._host import ip_literal_text
 from .._redaction import redact_component, redact_url_for_logs
 from .._unicode import canonical_host
 from .._validation import scheme_rejection
@@ -50,6 +52,7 @@ from .policy import (
 )
 from .services import DEFAULT_SERVICES, PhishingFeed, SecurityServices
 from .url_checks import (
+    check_subdomain_takeover,
     extract_host_and_path,
     get_canonical_url,
     has_credentials,
@@ -110,6 +113,12 @@ _REMEDIATION_BY_CODE: dict[ErrorCode, str] = {
         "Inline event handlers in URLs are often XSS probes. If this is a legitimate "
         "URL with handler-like parameter names, the finding is informational; disable "
         "with flag_injection_payloads=False (the default) if not wanted."
+    ),
+    ErrorCode.SUBDOMAIN_TAKEOVER: (
+        "Subdomain takeover risk detected: the host's CNAME chain points to a cloud "
+        "provider pattern commonly associated with unclaimed resources (e.g., S3, "
+        "Heroku, GitHub Pages). Verify the target resource is still claimed and "
+        "configured. This is a heuristic; false positives are possible."
     ),
 }
 
@@ -542,6 +551,41 @@ def _phishing_findings(ctx: _CheckContext) -> list[SecurityFinding]:
     return []
 
 
+def _subdomain_takeover_findings(ctx: _CheckContext) -> list[SecurityFinding]:
+    """Check for subdomain takeover risk via CNAME chain analysis.
+
+    When enabled via policy.check_subdomain_takeover, this check resolves
+    the host's CNAME chain and matches against known cloud provider patterns
+    where unclaimed resources can be taken over (e.g., S3, Heroku, GitHub Pages).
+
+    Returns a warning-severity finding if a potential takeover pattern is detected.
+    This is a heuristic; false positives are possible and manual verification
+    is recommended.
+    """
+    if not (ctx.policy.check_subdomain_takeover and ctx.host):
+        return []
+
+    # CNAME chains only exist for name hosts; an IP literal can never be a
+    # takeover candidate and would only cost a pointless DNS query.
+    try:
+        ipaddress.ip_address(ip_literal_text(ctx.host))
+    except ValueError:
+        pass
+    else:
+        return []
+
+    if check_subdomain_takeover(ctx.host, ctx.policy.dns_deadline_seconds):
+        return [
+            _finding(
+                "warning",
+                ErrorCode.SUBDOMAIN_TAKEOVER,
+                "Host's CNAME chain matches a pattern associated with subdomain takeover risk.",
+                "host",
+            )
+        ]
+    return []
+
+
 #: The checks, in the order their findings are reported. Order matters:
 #: validate_url_security raises on the first blocking finding, so this is
 #: also which error a URL with several problems is rejected for.
@@ -555,6 +599,7 @@ _CHECKS_WITH_AUTHORITY = (
     _injection_payload_findings,
     _dns_findings,
     _phishing_findings,
+    _subdomain_takeover_findings,
 )
 
 
@@ -703,6 +748,7 @@ __all__ = [
     "check_dns_rate_limit",
     "check_dns_rebinding",
     "check_dns_rebinding_detailed",
+    "check_subdomain_takeover",
     "clear_caches",
     "collect_security_findings",
     "extract_host_and_path",
@@ -723,6 +769,7 @@ __all__ = [
     "is_open_redirect_risk",
     "is_private_ip",
     "is_ssrf_risk",
+    "is_takeover_pattern",
     "normalize_url_unicode",
     "redact_component",
     "redact_url_for_logs",

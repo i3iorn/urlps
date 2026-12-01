@@ -22,7 +22,8 @@ coordinated.
    (private, loopback, link-local, CGNAT `100.64.0.0/10`, ULA, site-local,
    multicast, reserved, documentation), `.local`/`.internal`, cloud metadata
    endpoints by address and name (`169.254.169.254`, `100.100.100.200`,
-   `fd00:ec2::254`, `metadata.google.internal`), and every obfuscated
+   the entire AWS IPv6 metadata block `fd00:ec2::/32`,
+   `metadata.google.internal`), and every obfuscated
    spelling (decimal, octal, hex, IPv4-mapped IPv6, NAT64, 6to4, Teredo).
    Checks run on the host the parser produced — the one `url.host` returns —
    not on a re-reading of the raw string. Callers can extend or narrow this
@@ -56,6 +57,16 @@ latency) rather than first paying it on a live request:
   one in-flight download, so the download is capped (25 MB) and
   wall-clock-bounded (~30s). Call `refresh_phishing_db()` at startup to pay
   the download off the request path.
+- `SecurityPolicy(check_subdomain_takeover=True)` (opt-in heuristic: walks the
+  host's CNAME chain and matches it against cloud-provider takeover
+  patterns). Requires dnspython (`pip install urlps[dns]`); without it the
+  check cannot run, no finding is emitted, and a one-time `RuntimeWarning`
+  warns. The walk is blocking network I/O bounded by the policy's
+  `dns_deadline_seconds` (default 5s); real queries share the
+  process-global `DNSRateLimiter` and the bounded `cname_lookup` cache,
+  and a rate-limited host fails open. A positive finding is a heuristic and
+  needs manual verification — false positives are possible for any host
+  legitimately pointed at a cloud provider target.
 
 `check_phishing=True` trusts a single third-party feed (`phish.co.za`) by
 default; set `URLPS_PHISHING_DATABASE_URL` to self-host the list or point at a

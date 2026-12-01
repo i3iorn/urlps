@@ -68,15 +68,17 @@ class ErrorCode(Enum):
     ZERO_WIDTH_IN_HOST = "zero_width_in_host"
     #: An "xn--" label that is not decodable Punycode.
     INVALID_PUNYCODE = "invalid_punycode"
+    #: A host's CNAME chain points to a potentially unclaimed cloud resource.
+    SUBDOMAIN_TAKEOVER = "subdomain_takeover"
+    #: A script-like payload detected in the URL path (e.g. <script>...).
+    SCRIPT_PAYLOAD_IN_PATH = "script_payload_in_path"
+    #: An inline event handler detected in the URL path or query (e.g. onload=...).
+    INLINE_EVENT_HANDLER = "inline_event_handler"
     #: A scheme the policy does not allow (``allowed_schemes``).
     UNSUPPORTED_SCHEME = "unsupported_scheme"
     #: A scheme that executes code or reaches local resources (javascript:,
     #: data:, file:, ...), not allowed unless ``allow_custom_scheme``.
     UNSAFE_SCHEME = "unsafe_scheme"
-    #: A script-like payload detected in the URL path (e.g. <script>...).
-    SCRIPT_PAYLOAD_IN_PATH = "script_payload_in_path"
-    #: An inline event handler detected in the URL path or query (e.g. onload=...).
-    INLINE_EVENT_HANDLER = "inline_event_handler"
 
 
 class URLpError(Exception):

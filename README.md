@@ -65,7 +65,8 @@ Blocked under **both** `strict` and `balanced`:
   site-local and link-local, multicast, reserved and documentation ranges;
   `.local`/`.internal`; cloud metadata endpoints *by address*
   (`169.254.169.254`, `169.254.170.2`, Alibaba's `100.100.100.200`, AWS's
-  `fd00:ec2::254`) and by name (`metadata.google.internal`); kubernetes
+  entire IPv6 metadata block `fd00:ec2::/32`) and by name
+  (`metadata.google.internal`); kubernetes
   service names; and every obfuscated spelling of those (decimal
   `2130706433`, octal, hex, IPv4-mapped IPv6, NAT64, 6to4, Teredo)
 - **Path traversal** -- `../`, null bytes, and encoded variants
@@ -389,6 +390,26 @@ from urlps import SecurityPolicy
 policy = SecurityPolicy.strict(check_phishing=True, phishing_fail_closed=True)
 ```
 
+### Subdomain takeover checks
+
+`SecurityPolicy(check_subdomain_takeover=True)` walks the host's CNAME chain
+and matches the host and every target against known cloud-provider patterns
+where unclaimed resources can be taken over (S3, Heroku, GitHub Pages, Vercel
+and others). A match emits a `subdomain_takeover` **warning** finding; it is a
+heuristic and a match is not proof of a live takeover -- verify the target
+resource is still claimed and configured. Notes:
+
+- The check requires [dnspython](https://www.dnspython.org/): install with
+  `pip install urlps[dns]`. Without it the check cannot run, returns no
+  finding, and emits a one-time `RuntimeWarning`.
+- Like `check_dns`/`check_phishing`, this check performs **blocking** network
+  I/O (see below); the whole CNAME walk is bounded by the policy's
+  `dns_deadline_seconds` (default 5s). Its lookups share the module's DNS
+  plumbing: real queries are charged against the process-global
+  `DNSRateLimiter` (a rate-limited host fails open) and first-CNAME answers
+  are cached in the bounded `cname_lookup` security cache.
+- IP-literal hosts are never queried (a CNAME chain cannot exist for them).
+
 ## Core Features
 
 ### Immutable URL Objects
@@ -517,7 +538,8 @@ async def main():
 asyncio.run(main())
 ```
 
-The same pattern applies to `check_phishing=True` and to `build_secure()`.
+The same pattern applies to `check_phishing=True`, to the opt-in
+`check_subdomain_takeover=True` policy flag (DNS CNAME lookups), and to `build_secure()`.
 There is no bundled async wrapper -- `run_in_executor` (or an equivalent from
 your framework, e.g. `starlette.concurrency.run_in_threadpool`) is sufficient
 and avoids committing this library to a specific async runtime.

@@ -214,15 +214,13 @@ METADATA_HOSTNAMES: Final[frozenset[str]] = frozenset(
 #: Cloud metadata / credential endpoints by *address*, so they are recognized
 #: in every spelling (decimal, hex, IPv4-mapped, ...) rather than only the one
 #: literal string in METADATA_HOSTNAMES. Like that set, these stay blocked
-#: under ``local`` -- including fd00:ec2::254, which is otherwise an ordinary
-#: ULA that ``local`` permits.
+#: under ``local`` -- including the entire fd00:ec2::/32 AWS metadata block.
 METADATA_ADDRESSES: Final[tuple[str, ...]] = (
     "169.254.169.254/32",  # AWS/GCP/Azure/OCI/DigitalOcean instance metadata
     "169.254.170.2/32",  # AWS ECS task metadata / credentials
     "169.254.170.23/32",  # AWS EKS Pod Identity agent
     "100.100.100.200/32",  # Alibaba Cloud ECS metadata (RAM role STS credentials)
-    "fd00:ec2::254/128",  # AWS instance metadata over IPv6
-    "fd00:ec2::23/128",  # AWS EKS Pod Identity agent over IPv6
+    "fd00:ec2::/32",  # AWS instance metadata block over IPv6 (entire /32 per AWS docs)
 )
 
 #: Ranges that are never a legitimate outbound target. Checked explicitly in
