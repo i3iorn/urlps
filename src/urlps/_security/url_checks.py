@@ -8,9 +8,22 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import time
 import unicodedata
 import warnings
 from urllib.parse import unquote, urlparse, urlsplit, urlunparse
+
+# Optional DNS dependency for subdomain takeover detection.  dnspython ships
+# no stubs and is not a required dependency, so the import is guarded and
+# marked for the type checker.
+try:
+    import dns.exception
+    import dns.resolver
+
+    _HAS_DNSPYTHON = True
+except ImportError:
+    dns = None
+    _HAS_DNSPYTHON = False
 
 from .._cache_config import SECURITY_CACHE_SIZE, bounded_lru_cache
 from .._patterns import PATTERNS
@@ -27,7 +40,7 @@ from .._redaction import (  # noqa: F401 -- re-exported for compatibility
     redact_url_for_logs,
 )
 from .._resolve import normalize_dot_segments
-from ..constants import DANGEROUS_PORTS, DEFAULT_PORTS
+from ..constants import DANGEROUS_PORTS, DEFAULT_DNS_DEADLINE_SECONDS, DEFAULT_PORTS
 
 _TRACKED_UNICODE_SCRIPTS = frozenset(
     {
@@ -534,3 +547,151 @@ def get_canonical_url(url: str) -> str | None:
         return urlunparse((scheme, netloc, path, parsed.params, query, fragment))
     except (ValueError, AttributeError):
         return None
+
+
+# Subdomain takeover detection patterns
+# These are known cloud provider patterns where unclaimed resources can be taken over.
+# Each entry is either a suffix (matched with str.endswith) or a regex matched
+# against the end of the target name.
+_TAKEOVER_PATTERNS: tuple[str, ...] = (
+    # AWS S3 / CloudFront / Elastic Beanstalk
+    ".s3.amazonaws.com",
+    ".cloudfront.net",
+    ".elasticbeanstalk.com",
+    # Heroku
+    ".herokuapp.com",
+    ".heroku.com",
+    # GitHub Pages
+    ".github.io",
+    # GitLab Pages
+    ".gitlab.io",
+    # Azure
+    ".azurewebsites.net",
+    ".cloudapp.net",
+    ".trafficmanager.net",
+    # Google Cloud
+    ".appspot.com",
+    ".run.app",
+    # Firebase
+    ".firebaseapp.com",
+    ".web.app",
+    # Shopify
+    ".myshopify.com",
+    # Fastly
+    ".global.prod.fastly.net",
+    # Netlify
+    ".netlify.app",
+    # Vercel
+    ".vercel.app",
+    # Surge
+    ".surge.sh",
+    # Pantheon
+    ".pantheonsite.io",
+    # Platform.sh
+    ".platform.sh",
+    # Fly.io
+    ".fly.dev",
+    # Render
+    ".onrender.com",
+    # DigitalOcean App Platform
+    ".ondigitalocean.app",
+    # Railway
+    ".railway.app",
+    # Cloudflare Pages
+    ".pages.dev",
+)
+
+# S3 website endpoints are not a fixed suffix: the region slot varies
+# (``bucket.s3-website-us-east-1.amazonaws.com`` and
+# ``bucket.s3-website.us-east-1.amazonaws.com`` are both real), so a plain
+# ``endswith`` can never match.  This pattern can.
+_S3_WEBSITE_RE = re.compile(r"\.s3-website(?:-[a-z0-9-]+)?(?:\.[a-z0-9-]+)?\.amazonaws\.com$")
+
+#: The whole CNAME walk must finish inside this budget; each hop gets a share.
+_MAX_CNAME_HOPS = 10
+
+_dependency_warning_issued = False
+
+
+def _warn_missing_dependency() -> None:
+    """Warn once per process that the takeover check cannot run."""
+    global _dependency_warning_issued
+    if _dependency_warning_issued:
+        return
+    _dependency_warning_issued = True
+    warnings.warn(
+        "check_subdomain_takeover requires dnspython (pip install urlps[dns]); returning False without checking.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
+def check_subdomain_takeover(
+    host: str,
+    deadline_seconds: float = DEFAULT_DNS_DEADLINE_SECONDS,
+) -> bool:
+    """Check if a host's CNAME chain points to a potentially unclaimed cloud resource.
+
+    This is a heuristic check that:
+    1. Resolves the host's CNAME chain (requires dnspython)
+    2. Checks the host itself and every CNAME target against known cloud
+       provider takeover patterns
+
+    Returns True if a potential takeover risk is detected.
+
+    Note: This is a best-effort heuristic. A positive result indicates
+    *potential* risk; manual verification is required.  Without dnspython
+    the check cannot run and returns False (a
+    :class:`RuntimeWarning` is emitted once).  The whole walk is bounded
+    by ``deadline_seconds`` (wall clock).
+    """
+    if not _HAS_DNSPYTHON:
+        _warn_missing_dependency()
+        return False
+
+    deadline = time.monotonic() + max(0.0, float(deadline_seconds))
+    current = host.lower().rstrip(".")
+    seen: list[str] = []
+
+    for _ in range(_MAX_CNAME_HOPS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            answers = dns.resolver.resolve(current, "CNAME", lifetime=min(5.0, remaining))
+        except (dns.resolver.NoAnswer, dns.exception.DNSException):
+            break
+        target = str(answers[0].target).rstrip(".").lower()
+        if target in seen:  # Loop detection
+            break
+        seen.append(target)
+        current = target
+
+    # The original host counts too: a URL already parked on a provider
+    # pattern needs no CNAME hop to be a takeover candidate.
+    return any(is_takeover_pattern(target) for target in [host, *seen])
+
+
+def is_takeover_pattern(target: str) -> bool:
+    """Check if a host or CNAME target matches known takeover patterns."""
+    target = target.lower().rstrip(".")
+    return any(target.endswith(pattern) for pattern in _TAKEOVER_PATTERNS) or bool(_S3_WEBSITE_RE.search(target))
+
+
+__all__ = [
+    "check_subdomain_takeover",
+    "extract_host_and_path",
+    "get_canonical_url",
+    "has_credentials",
+    "has_double_encoding",
+    "has_mixed_scripts",
+    "has_parser_confusion",
+    "has_path_traversal",
+    "has_scheme_authority",
+    "has_suspicious_punycode",
+    "is_commonly_abused_port",
+    "is_dangerous_port",
+    "is_open_redirect_risk",
+    "is_takeover_pattern",
+    "normalize_url_unicode",
+]

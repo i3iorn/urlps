@@ -123,7 +123,12 @@ class SecurityPolicy:
     _: KW_ONLY
     # When check_phishing is on and the database cannot be loaded, reject the
     # URL instead of accepting it with a warning finding.
+    # Opt-in: default False in every preset (see README's security section).
     phishing_fail_closed: bool = False
+    # Opt-in: when True, also check for subdomain takeover risk by
+    # resolving CNAME chains and matching against known cloud provider
+    # takeover patterns (unclaimed S3 buckets, Heroku apps, etc.).
+    check_subdomain_takeover: bool = False
     # Wall-clock bound on one DNS check across retries and backoff.
     dns_deadline_seconds: float = DEFAULT_DNS_DEADLINE_SECONDS
     # Caller-supplied address rules, applied to the host and to every

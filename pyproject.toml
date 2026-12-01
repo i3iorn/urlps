@@ -45,6 +45,9 @@ urlps = "urlps._cli:main"
 
 [project.optional-dependencies]
 idna = ["idna>=3.11"]
+# Optional: the check_subdomain_takeover security check resolves CNAME
+# chains with dnspython. Without it the check cannot run (see policy docs).
+dns = ["dnspython>=2.0"]
 dev = [
     "pytest>=7.4",
     "pytest-cov>=4.1",
@@ -141,6 +144,14 @@ disallow_untyped_calls = false
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_no_return = true
+
+# dnspython is an optional dependency (the urlps[dns] extra) with no type
+# stubs; the guarded import in _security/url_checks.py must not fail the
+# gate when the package is absent, and must not carry per-line ignores that
+# become "unused" when it is present.
+[[tool.mypy.overrides]]
+module = ["dns.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
