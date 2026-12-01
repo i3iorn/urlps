@@ -62,7 +62,9 @@ latency) rather than first paying it on a live request:
   patterns). Requires dnspython (`pip install urlps[dns]`); without it the
   check cannot run, no finding is emitted, and a one-time `RuntimeWarning`
   warns. The walk is blocking network I/O bounded by the policy's
-  `dns_deadline_seconds` (default 5s); a positive finding is a heuristic and
+  `dns_deadline_seconds` (default 5s); real queries share the
+  process-global `DNSRateLimiter` and the bounded `cname_lookup` cache,
+  and a rate-limited host fails open. A positive finding is a heuristic and
   needs manual verification — false positives are possible for any host
   legitimately pointed at a cloud provider target.
 

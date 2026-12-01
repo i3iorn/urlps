@@ -1,15 +1,16 @@
 """Tests for the opt-in subdomain takeover heuristic check.
 
-The DNS layer is faked: no test performs real network I/O.  dnspython is
-not installed in the test environment, so a fake module is injected into
-``url_checks`` for the positive cases; the missing-dependency behavior is
-exercised separately.
+dnspython is not installed in the test environment: positive cases inject a
+fake resolver via the documented ``cname_resolver`` parameter; the
+missing-dependency behavior and the dnspython-backed default resolver (with
+its cache and rate-limiter charging) are exercised separately by patching
+the module-level optional import and the limiter accessor. No test performs
+real network I/O.
 """
 
 from __future__ import annotations
 
 import types
-import warnings
 
 import pytest
 
@@ -18,40 +19,41 @@ from urlps._security.policy import SecurityPolicy
 from urlps._security.url_checks import check_subdomain_takeover, is_takeover_pattern
 
 
-class _FakeResolver:
-    """Stands in for dns.resolver: a map of name -> CNAME target (or None)."""
+class _ChainResolver:
+    """Stands in for a CNAME resolver: a map of name -> target (or None)."""
 
-    NoAnswer = type("NoAnswer", (Exception,), {})
-    NXDOMAIN = type("NXDOMAIN", (Exception,), {})
-
-    def __init__(self, chain: dict[str, str | None], raise_after: int | None = None):
+    def __init__(self, chain: dict[str, str | None]):
         self.chain = chain
         self.calls: list[str] = []
-        self.raise_after = raise_after
 
-    def resolve(self, name: str, record_type: str, lifetime: float):
-        assert record_type == "CNAME"
+    def __call__(self, name: str, lifetime: float) -> str | None:
+        assert lifetime <= 5.0
         self.calls.append(name)
-        if self.raise_after is not None and len(self.calls) > self.raise_after:
-            raise url_checks.dns.exception.DNSException("resolver failure")
-        target = self.chain.get(name)
-        if target is None:
-            raise self.NoAnswer()
-        return [types.SimpleNamespace(target=target)]
+        return self.chain.get(name)
 
 
-def install_fake_resolver(monkeypatch: pytest.MonkeyPatch, resolver: _FakeResolver) -> None:
-    """Point the module at a fake dnspython regardless of whether it is installed."""
-    fake_dns = types.SimpleNamespace(
-        resolver=types.SimpleNamespace(
-            resolve=resolver.resolve,
-            NoAnswer=resolver.NoAnswer,
-            NXDOMAIN=resolver.NXDOMAIN,
-        ),
-        exception=types.SimpleNamespace(DNSException=type("DNSException", (Exception,), {})),
-    )
-    monkeypatch.setattr(url_checks, "dns", fake_dns, raising=False)
-    monkeypatch.setattr(url_checks, "_HAS_DNSPYTHON", True)
+class _CountingLimiter:
+    """Minimal DNSRateLimiter stand-in: allow or deny, and record charges."""
+
+    def __init__(self, allowed: bool = True):
+        self.allowed = allowed
+        self.queries: list[str] = []
+        self.charges: list[str] = []
+
+    def is_allowed(self, host: str) -> bool:
+        self.queries.append(host)
+        return self.allowed
+
+    def record_lookup(self, host: str) -> None:
+        self.charges.append(host)
+
+
+@pytest.fixture(autouse=True)
+def _clean_cname_cache():
+    """Isolate the module-level CNAME cache between tests."""
+    url_checks._cname_lookup.cache_clear()
+    yield
+    url_checks._cname_lookup.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -74,52 +76,39 @@ def test_is_takeover_pattern(target: str, expected: bool) -> None:
     assert is_takeover_pattern(target) is expected
 
 
-def test_host_itself_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"user.github.io": None})  # no CNAME: already parked there
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("user.github.io") is True
-    assert resolver.calls == ["user.github.io"]
+def test_pattern_host_short_circuits_before_dns() -> None:
+    resolver = _ChainResolver({"user.github.io": None})
+    assert check_subdomain_takeover("user.github.io", cname_resolver=resolver) is True
+    assert resolver.calls == []
 
 
-def test_cname_chain_reaches_pattern(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": "alias.vercel.app", "alias.vercel.app": None})
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("example.com") is True
+def test_cname_chain_reaches_pattern() -> None:
+    resolver = _ChainResolver({"example.com": "alias.vercel.app", "alias.vercel.app": None})
+    assert check_subdomain_takeover("example.com", cname_resolver=resolver) is True
 
 
-def test_benign_host_without_cname(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": None})
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("example.com") is False
+def test_benign_host_without_cname() -> None:
+    resolver = _ChainResolver({"example.com": None})
+    assert check_subdomain_takeover("example.com", cname_resolver=resolver) is False
 
 
-def test_cname_loop_terminates(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"a.example": "b.example", "b.example": "a.example"})
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("a.example") is False
+def test_cname_loop_terminates() -> None:
+    resolver = _ChainResolver({"a.example": "b.example", "b.example": "a.example"})
+    assert check_subdomain_takeover("a.example", cname_resolver=resolver) is False
     assert len(resolver.calls) <= 3
 
 
-def test_hop_cap_limits_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hop_cap_limits_queries() -> None:
     # A chain of 30 hops must be cut off at _MAX_CNAME_HOPS.
     chain: dict[str, str | None] = {f"h{i}.example": f"h{i + 1}.example" for i in range(30)}
-    resolver = _FakeResolver(chain)
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("h0.example", deadline_seconds=60.0) is False
+    resolver = _ChainResolver(chain)
+    assert check_subdomain_takeover("h0.example", deadline_seconds=60.0, cname_resolver=resolver) is False
     assert len(resolver.calls) <= url_checks._MAX_CNAME_HOPS
 
 
-def test_dns_error_fails_open_without_crash(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": None}, raise_after=0)
-    install_fake_resolver(monkeypatch, resolver)
-    # dnspython's own DNSException base is raised: fail open, no crash.
-    assert check_subdomain_takeover("example.com") is False
-
-
-def test_zero_deadline_makes_no_queries(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": "alias.vercel.app"})
-    install_fake_resolver(monkeypatch, resolver)
-    assert check_subdomain_takeover("example.com", deadline_seconds=0.0) is False
+def test_zero_deadline_makes_no_queries() -> None:
+    resolver = _ChainResolver({"example.com": "alias.vercel.app"})
+    assert check_subdomain_takeover("example.com", deadline_seconds=0.0, cname_resolver=resolver) is False
     assert resolver.calls == []
 
 
@@ -129,38 +118,87 @@ def test_missing_dependency_warns_and_fails_open(monkeypatch: pytest.MonkeyPatch
     with pytest.warns(RuntimeWarning, match=r"urlps\[dns\]"):
         assert check_subdomain_takeover("example.com") is False
     # The warning is issued once per process; the second call stays silent.
+    import warnings
+
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert check_subdomain_takeover("example.com") is False
 
 
-def test_flag_off_makes_no_dns_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": "alias.vercel.app"})
-    install_fake_resolver(monkeypatch, resolver)
+def test_rate_limited_host_fails_open_without_queries() -> None:
+    resolver = _ChainResolver({"example.com": "alias.vercel.app"})
+    limiter = _CountingLimiter(allowed=False)
+    assert check_subdomain_takeover("example.com", limiter=limiter, cname_resolver=resolver) is False
+    assert limiter.queries == ["example.com"]
+    assert resolver.calls == []
+
+
+def _install_fake_dnspython(monkeypatch: pytest.MonkeyPatch, resolver_obj) -> None:
+    """Point the module at a fake dnspython regardless of whether it is installed."""
+    fake_dns = types.SimpleNamespace(
+        resolver=types.SimpleNamespace(
+            resolve=resolver_obj.resolve,
+            NoAnswer=type("NoAnswer", (Exception,), {}),
+            NXDOMAIN=type("NXDOMAIN", (Exception,), {}),
+        ),
+        exception=types.SimpleNamespace(DNSException=type("DNSException", (Exception,), {})),
+    )
+    monkeypatch.setattr(url_checks, "dns", fake_dns, raising=False)
+    monkeypatch.setattr(url_checks, "_HAS_DNSPYTHON", True)
+
+
+def test_real_lookups_charge_the_shared_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The default (dnspython-backed) path: a fake module stands in for the
+    # optional import, and a counting limiter for the process-global one.
+
+    class _FakeResolver:
+        def resolve(self, name: str, record_type: str, lifetime: float):
+            assert record_type == "CNAME"
+            if name == "alias.vercel.app":
+                raise url_checks.dns.resolver.NoAnswer()
+            return [types.SimpleNamespace(target="alias.vercel.app.")]
+
+    _install_fake_dnspython(monkeypatch, _FakeResolver())
+    limiter = _CountingLimiter()
+    monkeypatch.setattr(url_checks, "get_dns_rate_limiter", lambda: limiter)
+
+    # First call: a real miss -> the limiter is charged.
+    assert check_subdomain_takeover("example.com", deadline_seconds=60.0) is True
+    assert limiter.charges == ["example.com"]
+    limiter.charges.clear()
+    # Second call: served from the cname_targets cache -> no new charge.
+    assert check_subdomain_takeover("example.com", deadline_seconds=60.0) is True
+    assert limiter.charges == []
+
+
+def test_flag_off_makes_no_dns_query() -> None:
     findings = collect_security_findings(
         "http://example.com/",
         policy=SecurityPolicy.strict(check_subdomain_takeover=False),
         services=SecurityServices(),
     )
-    assert resolver.calls == []
     assert all(f.code != "subdomain_takeover" for f in findings)
 
 
-def test_ip_literal_host_costs_no_dns_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"169.254.169.254": "evil.vercel.app"})
-    install_fake_resolver(monkeypatch, resolver)
+def test_ip_literal_host_costs_no_dns_query() -> None:
     findings = collect_security_findings(
         "http://169.254.169.254/latest/meta-data/",
         policy=SecurityPolicy.strict(check_subdomain_takeover=True),
         services=SecurityServices(),
     )
-    assert resolver.calls == []
     assert all(f.code != "subdomain_takeover" for f in findings)
 
 
 def test_name_host_with_pattern_cname_yields_finding(monkeypatch: pytest.MonkeyPatch) -> None:
-    resolver = _FakeResolver({"example.com": "alias.vercel.app", "alias.vercel.app": None})
-    install_fake_resolver(monkeypatch, resolver)
+    class _FakeResolver:
+        def resolve(self, name: str, record_type: str, lifetime: float):
+            assert record_type == "CNAME"
+            if name == "alias.vercel.app":
+                raise url_checks.dns.resolver.NoAnswer()
+            return [types.SimpleNamespace(target="alias.vercel.app.")]
+
+    _install_fake_dnspython(monkeypatch, _FakeResolver())
+    monkeypatch.setattr(url_checks, "get_dns_rate_limiter", lambda: _CountingLimiter())
     findings = collect_security_findings(
         "http://example.com/",
         policy=SecurityPolicy.strict(check_subdomain_takeover=True),

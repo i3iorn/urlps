@@ -404,7 +404,10 @@ resource is still claimed and configured. Notes:
   finding, and emits a one-time `RuntimeWarning`.
 - Like `check_dns`/`check_phishing`, this check performs **blocking** network
   I/O (see below); the whole CNAME walk is bounded by the policy's
-  `dns_deadline_seconds` (default 5s).
+  `dns_deadline_seconds` (default 5s). Its lookups share the module's DNS
+  plumbing: real queries are charged against the process-global
+  `DNSRateLimiter` (a rate-limited host fails open) and first-CNAME answers
+  are cached in the bounded `cname_lookup` security cache.
 - IP-literal hosts are never queried (a CNAME chain cannot exist for them).
 
 ## Core Features

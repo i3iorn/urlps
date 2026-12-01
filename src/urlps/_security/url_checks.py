@@ -11,6 +11,8 @@ import re
 import time
 import unicodedata
 import warnings
+from collections.abc import Callable
+from typing import Any, cast
 from urllib.parse import unquote, urlparse, urlsplit, urlunparse
 
 # Optional DNS dependency for subdomain takeover detection.  dnspython ships
@@ -22,7 +24,7 @@ try:
 
     _HAS_DNSPYTHON = True
 except ImportError:
-    dns = None
+    dns = cast(Any, None)
     _HAS_DNSPYTHON = False
 
 from .._cache_config import SECURITY_CACHE_SIZE, bounded_lru_cache
@@ -41,6 +43,7 @@ from .._redaction import (  # noqa: F401 -- re-exported for compatibility
 )
 from .._resolve import normalize_dot_segments
 from ..constants import DANGEROUS_PORTS, DEFAULT_DNS_DEADLINE_SECONDS, DEFAULT_PORTS
+from .dns_guard import DNSRateLimiter, get_dns_rate_limiter
 
 _TRACKED_UNICODE_SCRIPTS = frozenset(
     {
@@ -610,6 +613,15 @@ _S3_WEBSITE_RE = re.compile(r"\.s3-website(?:-[a-z0-9-]+)?(?:\.[a-z0-9-]+)?\.ama
 #: The whole CNAME walk must finish inside this budget; each hop gets a share.
 _MAX_CNAME_HOPS = 10
 
+#: Wall-clock ceiling on one CNAME hop's resolver wait.
+_CNAME_HOP_TIMEOUT_SECONDS = 5.0
+
+#: dnspython exceptions that end the chain walk (a missing CNAME is the
+#: normal stop, so these fail the walk open rather than raising).
+_CNAME_ERRORS: tuple[type[Exception], ...] = (
+    (dns.resolver.NoAnswer, dns.exception.DNSException) if _HAS_DNSPYTHON else ()
+)
+
 _dependency_warning_issued = False
 
 
@@ -626,9 +638,28 @@ def _warn_missing_dependency() -> None:
     )
 
 
+def _default_cname_resolver(name: str, lifetime: float) -> str | None:
+    """Resolve one CNAME hop with dnspython; None when the name has no CNAME."""
+    if not _HAS_DNSPYTHON:
+        return None
+    answers = dns.resolver.resolve(name, "CNAME", lifetime=lifetime)
+    if not answers:
+        return None
+    return str(answers[0].target).rstrip(".").lower() or None
+
+
+@bounded_lru_cache(maxsize=SECURITY_CACHE_SIZE, group="security")
+def _cname_lookup(name: str) -> str | None:
+    """Cached first-CNAME-target lookup, bounded like the other security caches."""
+    return _default_cname_resolver(name, _CNAME_HOP_TIMEOUT_SECONDS)
+
+
 def check_subdomain_takeover(
     host: str,
     deadline_seconds: float = DEFAULT_DNS_DEADLINE_SECONDS,
+    *,
+    limiter: DNSRateLimiter | None = None,
+    cname_resolver: Callable[[str, float], str | None] | None = None,
 ) -> bool:
     """Check if a host's CNAME chain points to a potentially unclaimed cloud resource.
 
@@ -644,11 +675,33 @@ def check_subdomain_takeover(
     the check cannot run and returns False (a
     :class:`RuntimeWarning` is emitted once).  The whole walk is bounded
     by ``deadline_seconds`` (wall clock).
+
+    The walk shares the module's DNS plumbing: lookups go through the
+    process-global :class:`~urlps.DNSRateLimiter` (or ``limiter``), each
+    real query is charged against it, a rate-limited host fails open
+    (returns False) rather than spending more budget, and first-CNAME
+    answers are cached in the registered bounded ``cname_targets`` cache
+    (visible in ``urlps.get_cache_info("security")``).  A host that already
+    matches a takeover pattern is reported without any DNS query.
+    ``cname_resolver`` injects a test/integration resolver
+    (``(name, lifetime_seconds) -> target | None``); injected resolvers
+    bypass the shared cache.
     """
-    if not _HAS_DNSPYTHON:
+    if cname_resolver is None and not _HAS_DNSPYTHON:
+        # An injected resolver needs no dnspython; the default path does.
         _warn_missing_dependency()
         return False
 
+    # Short-circuit before any DNS work: a host already parked on a provider
+    # pattern needs no CNAME hop to be a takeover candidate.
+    if is_takeover_pattern(host):
+        return True
+
+    effective_limiter = limiter if limiter is not None else get_dns_rate_limiter()
+    if cname_resolver is not None:
+        resolve = cname_resolver
+    else:
+        resolve = _cached_cname_lookup
     deadline = time.monotonic() + max(0.0, float(deadline_seconds))
     current = host.lower().rstrip(".")
     seen: list[str] = []
@@ -657,19 +710,35 @@ def check_subdomain_takeover(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        try:
-            answers = dns.resolver.resolve(current, "CNAME", lifetime=min(5.0, remaining))
-        except (dns.resolver.NoAnswer, dns.exception.DNSException):
+        # Rate-limited hosts fail open: skip the query (and do not charge
+        # the limiter further), exactly like a timed-out hop.
+        if effective_limiter is not None and not effective_limiter.is_allowed(current):
             break
-        target = str(answers[0].target).rstrip(".").lower()
+        try:
+            target = resolve(current, min(_CNAME_HOP_TIMEOUT_SECONDS, max(remaining, 0.0)))
+        except _CNAME_ERRORS:
+            break
+        if target is None:
+            break
+        target = target.rstrip(".").lower()
         if target in seen:  # Loop detection
             break
         seen.append(target)
+        if is_takeover_pattern(target):
+            return True
         current = target
 
-    # The original host counts too: a URL already parked on a provider
-    # pattern needs no CNAME hop to be a takeover candidate.
-    return any(is_takeover_pattern(target) for target in [host, *seen])
+    return False
+
+
+def _cached_cname_lookup(name: str, lifetime: float) -> str | None:
+    """Cached CNAME lookup that charges the rate limiter only on real misses."""
+    info_before = _cname_lookup.cache_info().misses
+    target = _cname_lookup(name)
+    if _cname_lookup.cache_info().misses > info_before:
+        # A real query ran: charge the shared limiter for it.
+        get_dns_rate_limiter().record_lookup(name)
+    return target
 
 
 def is_takeover_pattern(target: str) -> bool:
