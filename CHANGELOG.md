@@ -24,6 +24,19 @@ All notable changes to `urlps` are documented here.
 * **docs:** add "Validating URLs before template expansion" section with stand-in substitution pattern and `redact_url_for_logs` example (#75)
 * **api:** export `redact_url_for_logs` from public API and add redaction test (#74)
 * **docs:** add comment noting mask-token inconsistency (#73)
+## [2.1.1](https://github.com/i3iorn/urlps/compare/v2.1.0...v2.1.1) (2026-11-04)
+
+
+### Fixed
+
+* **security:** require urllib3&gt;=2.8.0 in dev extra (PYSEC-2026-4175/-4176/-4177) ([#85](https://github.com/i3iorn/urlps/issues/85)) ([ac36441](https://github.com/i3iorn/urlps/commit/ac3644193e576d0ef85009e858de7b0f5e206b89))
+
+## [2.1.0](https://github.com/i3iorn/urlps/compare/v2.0.0...v2.1.0) (2026-11-02)
+
+
+### Added
+
+* release 2.1.0 ([#81](https://github.com/i3iorn/urlps/issues/81)) ([bc8ccfa](https://github.com/i3iorn/urlps/commit/bc8ccfa72c372b0ac7d45c613dee3647d8f94941))
 
 ## [2.0.0](https://github.com/i3iorn/urlps/compare/v1.2.2...v2.0.0) (2026-10-19)
 
