@@ -66,7 +66,7 @@ rejected. Each row says how to get the old behaviour back on purpose.
 |---|---|---|
 | Non-standard schemes (`smb://`, `redis://`, `mailto:`, `ms-msdt:`, `x-custom://`, ...) now raise `UnsupportedSchemeError` unless `allow_custom_scheme=True` | Anyone parsing non-`http(s)`/`ftp(s)`/`sftp`/`ws(s)` URLs | Pass `allow_custom_scheme=True`, as the parameter's documentation always said was required. `with_scheme()` follows the same rule, based on how the URL was parsed. |
 | `100.64.0.0/10` (shared address space / CGNAT, which includes Alibaba Cloud's metadata endpoint `100.100.100.200`), IPv6 site-local `fec0::/10`, and the rest of `NON_PUBLIC_NETWORKS` are now SSRF risks | Anyone fetching Tailscale (`100.x`) or CGNAT-range hosts | Add them to `SecurityPolicy(..., allowed_addresses=["100.64.0.0/10"])` (every preset accepts it). |
-| The `local` policy never permits a cloud metadata address, in any spelling, including the AWS IPv6 endpoint `fd00:ec2::254` (otherwise an ordinary ULA) | Nobody legitimate | Nothing. |
+| The `local` policy never permits a cloud metadata address, in any spelling, including the AWS IPv6 metadata block `fd00:ec2::/32` (otherwise an ordinary ULA range) | Nobody legitimate | Nothing. |
 | `parse_url(url, policy=SecurityPolicy.strict(check_dns=True))` now actually runs the DNS check (it silently did not), and a `dns_rate_limiter` set on the policy is now actually used | Anyone who configured DNS checks on the policy | Nothing, unless your tests relied on no lookups happening. Pass `check_dns=False` explicitly to override a policy. |
 | The DNS check no longer makes a "verification connection" to the resolved address | Nobody legitimate | Use `create_guarded_connection()` / `resolve_and_validate()` for connect-time protection; see the README. |
 | DNS lookups are cached (30s positive, 5s negative) and the per-host limit counts only real lookups | Anyone relying on every `check_dns=True` parse hitting the resolver | Configure `DNSRateLimiterConfig(cache_ttl_seconds=0)` to disable caching. |
@@ -80,6 +80,8 @@ rejected. Each row says how to get the old behaviour back on purpose.
 | `check_phishing=True` also flags subdomains of listed domains, refreshes the list daily, and keeps the previous list when a refresh fails | Anyone relying on exact-match only | Nothing, unless a listed parent domain covers hosts you trust. `phishing_fail_closed=True` on the policy rejects when the feed is unavailable. |
 | Caches do not retain keys longer than `URLPS_CACHE_MAX_KEY_LENGTH` (1024) / `URLPS_CACHE_MAX_VALUE_KEY_LENGTH` (128) | Nobody (results are identical) | Raise them if profiling shows misses on long, repeated URLs. |
 | `urlps check` escapes non-printable characters in its output | Scripts parsing raw control characters out of the CLI's stderr | Nothing reasonable depends on this. |
+| `flag_injection_payloads=True` (opt-in) emits warning findings for script-like payloads and inline event handlers in decoded path/query values | Nobody (off by default) | Enable it on the policy if you want the scan. |
+| `check_subdomain_takeover=True` (opt-in, requires the `urlps[dns]` extra) walks the host's CNAME chain and emits a `subdomain_takeover` warning finding for cloud-provider takeover patterns | Nobody (off by default) | Enable it on the policy and install `dnspython`; without it the check is a silent no-op (plus a one-time `RuntimeWarning`). |
 
 ### Renamed and deprecated
 
