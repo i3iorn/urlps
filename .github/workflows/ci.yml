@@ -148,10 +148,11 @@ jobs:
       - name: Security scan (bandit)
         run: bandit -r src/urlps -ll
 
-      # Advisory by design: a newly-disclosed CVE in a transitive dependency
-      # should not block an unrelated PR. Surfaced in the log for triage.
+      # Blocking gate: a known-vulnerable dependency in the dev/test environment
+      # fails the build. Release tooling is audited separately in the publish
+      # workflows against the hash-pinned release.txt (issue #87).
       - name: Dependency audit (pip-audit)
-        run: pip-audit --progress-spinner off || true
+        run: pip-audit --progress-spinner off
 
   build:
     name: Build and validate distributions

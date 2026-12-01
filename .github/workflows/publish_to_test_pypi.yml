@@ -65,6 +65,11 @@ jobs:
       - name: Install hash-pinned build tooling
         run: pip install --require-hashes -r .github/requirements/release.txt
 
+      # Gate: the exact environment used to build and publish must be free of
+      # known vulnerabilities (issue #87).
+      - name: Audit build tooling (pip-audit)
+        run: pip-audit --progress-spinner off --requirement .github/requirements/release.txt
+
       - name: Build package
         run: python -m build --no-isolation
 
