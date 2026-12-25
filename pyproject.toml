@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 authors = [
   { name = "Björn Schrammel", email = "github@schrammel.dev" },
 ]
-license = "MIT"
+license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 keywords = [
   "url", "parser", "builder", "rfc3986", "validation", "idna", "ipv6",
