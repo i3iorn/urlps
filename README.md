@@ -1,5 +1,7 @@
 # urlps
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 Lightweight, secure URL parsing and building library with RFC 3986 compliance. Features comprehensive security protections including SSRF prevention (with a connect-time guard against DNS rebinding), path traversal protection, and homograph attack detection.
 
 ## Installation
@@ -865,4 +867,4 @@ See [CHANGELOG.md](CHANGELOG.md) for a summary of every release, and [changelogs
 
 ## License
 
-MIT
+MIT + No Capture License (MITNC-1.1) — see [LICENSE](LICENSE).
